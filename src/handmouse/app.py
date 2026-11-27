@@ -44,6 +44,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                    help="disable four-finger swipes for switching Spaces / full-screen apps")
     p.add_argument("--spaces-invert", action="store_true",
                    help="swipe left = go to the Space on the left (default: like the trackpad)")
+    p.add_argument("--debug-pinch", action="store_true",
+                   help="print fingertip distances whenever a pinch fires or is unclear (for tuning)")
     p.add_argument("--no-clap", action="store_true", help="don't toggle the mouse with a clap")
     p.add_argument("--no-mic", action="store_true",
                    help="detect claps with the camera only (no microphone)")
@@ -82,7 +84,8 @@ def run(a: argparse.Namespace) -> int:
         scroll = ScrollGesture(sh, ss)
     driver = MouseDriver(CursorMapper((sw, sh), settings), PynputMouse(), armed=a.armed,
                          scroll=scroll, scroller=make_scroller() if scroll else None, hand=a.hand,
-                         swap_handedness=not a.no_hand_fix, **_spaces(a))
+                         swap_handedness=not a.no_hand_fix,
+                         debug_pinch=a.debug_pinch, **_spaces(a))
     renderer = Renderer(cfg)
     renderer.flags.show_features = False
     print(f"[mouse] screen {sw}x{sh}. Mouse is {'ARMED' if driver.armed else 'disarmed'}: "
@@ -159,9 +162,10 @@ def _draw_overlay(frame, driver, settings, result, pipeline, sw, sh) -> None:
         color = ((255, 160, 40) if driver.scrolling else (60, 60, 255) if driver.pressed
                  else (150, 150, 150) if driver.fist else (90, 230, 90))
         cv2.circle(frame, (int(px * w), int(py * h)), 10, color, -1, cv2.LINE_AA)
-        f = result.feats.get(hand.id)
-        dist = "  ".join(f"{k[0]}{f.pinch[k]:.2f}" for k in ("index", "middle", "ring", "pinky")) if f else ""
-        pose = "FIST (ignored)" if driver.fist else f"pinch {driver.pinch.finger}" if driver.pinch.finger else "open"
+        ds = driver.pinch.dists
+        dist = "  ".join(f"{k[0]}{ds[k]:.2f}" for k in ("index", "middle", "ring", "pinky")) if ds else ""
+        pose = ("FIST (ignored)" if driver.fist else f"pinch {driver.pinch.finger}" if driver.pinch.finger
+                else "unclear: index or middle?" if driver.pinch.unclear else "open")
         pinch = f"{driver.side(hand)} hand  {pose}  [{dist}]"
     else:
         pinch = f"no {driver.hand} hand" if driver.hand != "any" else "no hand"

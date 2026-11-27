@@ -46,7 +46,8 @@ class MouseDriver:
                  scroller: Optional[Scroller] = None, hand: str = "right",
                  swap_handedness: bool = True, pinch: Optional[PinchSettings] = None,
                  actions: Optional[Dict[str, Optional[str]]] = None,
-                 spaces: Optional[SpaceSwipe] = None, space_keys: Optional[SpaceKeys] = None) -> None:
+                 spaces: Optional[SpaceSwipe] = None, space_keys: Optional[SpaceKeys] = None,
+                 debug_pinch: bool = False) -> None:
         if hand not in HANDS:
             raise ValueError(f"hand must be one of {HANDS}, got {hand!r}")
         self.mapper = mapper
@@ -68,6 +69,8 @@ class MouseDriver:
         self.pinch = FingerPinch(pinch or PinchSettings())
         self.actions = dict(FINGER_ACTIONS if actions is None else actions)
         self.fist = False
+        self.debug_pinch = debug_pinch
+        self._was_unclear = False
         self.last_action: Optional[str] = None   # for the preview
         self._freeze_until = -1
 
@@ -111,7 +114,6 @@ class MouseDriver:
             self.hand_id = None
             return
 
-        self.fist = is_fist(hf)
         if self.scrolling:
             self.pinch.reset()
             return                        # cursor holds still; scroll events go where it points
@@ -124,6 +126,9 @@ class MouseDriver:
                     self.space_keys.switch(way)
 
         closed, opened = self.pinch.update(hf, t_ms)
+        self.fist = is_fist(hf, self.pinch.s.touch, self.pinch.dists or None)
+        if self.debug_pinch:
+            self._debug(closed, opened)
         if opened is not None:
             self._finger_up(opened)
 
@@ -134,6 +139,16 @@ class MouseDriver:
 
         if closed is not None:
             self._finger_down(closed, t_ms)
+
+    def _debug(self, closed: Optional[str], opened: Optional[str]) -> None:
+        d = "  ".join(f"{f}={v:.2f}" for f, v in self.pinch.dists.items())
+        if closed:
+            self._log(f"[pinch] {closed} CLOSED -> {self.actions.get(closed)}   {d}")
+        if opened:
+            self._log(f"[pinch] {opened} opened")
+        if self.pinch.unclear and not self._was_unclear:
+            self._log(f"[pinch] unclear, waiting   {d}")
+        self._was_unclear = self.pinch.unclear
 
     def _finger_down(self, finger: str, t_ms: int) -> None:
         action = self.actions.get(finger)

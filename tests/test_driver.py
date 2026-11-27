@@ -255,16 +255,46 @@ def test_tight_pinch_with_folded_fingers_still_clicks():
     assert mouse.kinds() == ["press"]
 
 
-def test_index_pinch_with_middle_close_by_still_clicks():
-    f = feats("index"); f.pinch["middle"] = 0.13      # middle fingertip nearly touching too
+def test_index_pinch_with_middle_nearby_still_left_clicks():
+    f = feats("index"); f.pinch["middle"] = 0.22      # middle fingertip near, but clearly further
     d, mouse = driver()
     for t in range(0, 200, 33):
         step(d, 0.5, 0.5, t, f)
     assert mouse.kinds() == ["press"]
 
 
+def test_too_close_to_call_fires_neither_button():
+    f = feats("index"); f.pinch["middle"] = 0.13      # index 0.10 vs middle 0.13
+    d, mouse = driver()
+    for t in range(0, 400, 33):
+        step(d, 0.5, 0.5, t, f)
+    assert mouse.kinds() == [] and d.pinch.unclear
+
+
+def test_index_brushing_thumb_on_way_to_middle_pinch_gives_right_click_only():
+    d, mouse = driver()
+    t = 0
+    for f in [feats("index")] + [feats("middle")] * 8:  # one frame of index, then middle
+        step(d, 0.5, 0.5, t, f); t += 33
+    for f in [feats()] * 5:
+        step(d, 0.5, 0.5, t, f); t += 33
+    assert mouse.kinds() == ["right_click"]
+
+
+def test_wobbly_distances_do_not_flip_fingers():
+    rng = np.random.default_rng(0)
+    d, mouse = driver()
+    for i, t in enumerate(range(0, 600, 33)):
+        f = feats("middle")
+        f.pinch["middle"] = 0.10 + rng.normal(0, 0.03)
+        f.pinch["index"] = 0.24 + rng.normal(0, 0.03)   # noisy, sometimes close
+        step(d, 0.5, 0.5, t, f)
+    assert mouse.kinds() == ["right_click"]
+
+
 def test_pinch_survives_a_one_frame_flicker():
     p = FingerPinch(PinchSettings())
-    p.update(feats("index"), 0)
-    p.update(feats(), 33)                              # tracking blip
-    assert p.update(feats("index"), 66) == ("index", None)
+    for t, f in [(0, feats("index")), (33, feats("index")), (66, feats())]:   # blip at 66
+        p.update(f, t)
+    fired = [p.update(feats("index"), t)[0] for t in (99, 132, 165)]
+    assert "index" in fired
