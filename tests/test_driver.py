@@ -3,11 +3,12 @@ from collections import deque
 import numpy as np
 import pytest
 
-from handtracker.gestures.events import PINCH, GestureEvent
+from handtracker.features import CURLED, EXTENDED, HALF, HandFeatures
 from handtracker.hand import Hand
 
 from handmouse.cursor import CursorMapper, CursorSettings, POINTER_LANDMARK
 from handmouse.driver import MouseDriver
+from handmouse.fingers import FingerPinch, PinchSettings, is_fist
 
 
 class FakeMouse:
@@ -23,6 +24,9 @@ class FakeMouse:
     def release(self):
         self.calls.append(("release",))
 
+    def right_click(self):
+        self.calls.append(("right_click",))
+
     def kinds(self):
         return [c[0] for c in self.calls if c[0] != "move"]
 
@@ -30,16 +34,38 @@ class FakeMouse:
 def hand(x, y, ts, hid=1):
     pts = np.zeros((21, 3))
     pts[POINTER_LANDMARK, :2] = (x, y)
-    return Hand(id=hid, handedness="Right", score=1.0, image_pts=pts, world_pts=np.zeros((21, 3)),
+    # Tracker label "Left" = the person's right hand (the driver swaps labels back).
+    return Hand(id=hid, handedness="Left", score=1.0, image_pts=pts, world_pts=np.zeros((21, 3)),
                 timestamp_ms=ts, mirrored=True, history=deque())
 
 
-def ev(name, ts, hid=1):
-    return GestureEvent(name=name, kind=PINCH, hand_id=hid, handedness="Right", timestamp_ms=ts)
+def feats(pinch=None, fist=False):
+    """Open hand by default; pinch="index"/"middle"/... brings that fingertip to the thumb."""
+    d = {f: 1.0 for f in ("index", "middle", "ring", "pinky")}
+    if pinch:
+        d[pinch] = 0.1
+    states = {f: EXTENDED for f in ("thumb", "index", "middle", "ring", "pinky")}
+    if pinch:
+        states[pinch] = HALF
+    if fist:
+        states = {f: CURLED for f in states}
+        d = {f: 0.2 for f in d}                    # thumb rests near the fingertips
+    return HandFeatures(angles=np.zeros(15), finger_states=states, pinch=d,
+                        palm_normal=np.zeros(3), palm_facing="camera", velocity=(0.0, 0.0))
 
 
 def unsmoothed():
     return CursorSettings(min_cutoff=1e6, beta=0.0, deadzone_px=0.0, click_freeze_ms=0)
+
+
+def driver(armed=True, cursor=None):
+    mouse = FakeMouse()
+    return MouseDriver(CursorMapper((1000, 1000), cursor or unsmoothed()), mouse, armed=armed), mouse
+
+
+def step(d, x, y, t, f):
+    h = hand(x, y, t)
+    d.update([h], t, {h.id: f})
 
 
 def test_region_maps_to_full_screen_and_clamps():
@@ -64,46 +90,151 @@ def test_smoothing_reduces_jitter():
     assert np.std(xs[15:]) < raw_std / 3
 
 
+def test_finger_pinch_debounce_and_release():
+    p = FingerPinch(PinchSettings())
+    assert p.update(feats("index"), 0) == (None, None)        # not held long enough yet
+    assert p.update(feats("index"), 60) == ("index", None)
+    assert p.update(feats(), 100) == (None, None)             # opened, waiting release_ms
+    assert p.update(feats(), 170) == (None, "index")
+
+
+def test_fist_is_not_a_pinch():
+    assert is_fist(feats(fist=True)) and not is_fist(feats("index"))
+    p = FingerPinch(PinchSettings())
+    for t in range(0, 300, 33):
+        assert p.update(feats(fist=True), t) == (None, None)
+
+
 def test_disarmed_never_touches_mouse():
-    mouse = FakeMouse()
-    d = MouseDriver(CursorMapper((1000, 1000), unsmoothed()), mouse, armed=False)
-    d.update([hand(0.5, 0.5, 0)], [ev("pinch_down", 0)], 0)
-    d.update([hand(0.6, 0.5, 33)], [ev("pinch_up", 33)], 33)
+    d, mouse = driver(armed=False)
+    for t in range(0, 200, 33):
+        step(d, 0.5, 0.5, t, feats("index"))
     assert mouse.calls == [] and d.cursor is not None
 
 
-def test_pinch_drag_press_move_release():
-    mouse = FakeMouse()
-    d = MouseDriver(CursorMapper((1000, 1000), unsmoothed()), mouse, armed=True)
-    d.update([hand(0.5, 0.5, 0)], [], 0)
-    d.update([hand(0.5, 0.5, 33)], [ev("pinch_down", 33)], 33)
-    d.update([hand(0.6, 0.5, 66)], [], 66)
-    d.update([hand(0.6, 0.5, 99)], [ev("pinch_up", 99)], 99)
+def test_index_pinch_drags():
+    d, mouse = driver()
+    t = 0
+    for x, f in [(0.5, feats()), (0.5, feats("index")), (0.5, feats("index")), (0.5, feats("index")),
+                 (0.6, feats("index")), (0.6, feats()), (0.6, feats()), (0.6, feats()), (0.6, feats())]:
+        step(d, x, 0.5, t, f)
+        t += 33
     assert mouse.kinds() == ["press", "release"]
     moves = [c for c in mouse.calls if c[0] == "move"]
     assert moves[-1][1] > moves[0][1]       # cursor moved right while held
 
 
+def test_middle_pinch_right_clicks_once():
+    d, mouse = driver()
+    for t in range(0, 300, 33):
+        step(d, 0.5, 0.5, t, feats("middle"))
+    assert mouse.kinds() == ["right_click"] and not d.pressed
+
+
+def test_unassigned_finger_does_nothing():
+    d, mouse = driver()
+    for t in range(0, 300, 33):
+        step(d, 0.5, 0.5, t, feats("ring"))
+    assert mouse.kinds() == []
+
+
+def test_fist_freezes_cursor_and_never_clicks():
+    d, mouse = driver()
+    step(d, 0.5, 0.5, 0, feats())
+    before = d.cursor
+    for i, t in enumerate(range(33, 400, 33)):
+        step(d, 0.5 + 0.01 * i, 0.5, t, feats(fist=True))
+    assert d.cursor == before and mouse.kinds() == []
+    step(d, 0.7, 0.5, 450, feats())          # open again: follows
+    assert d.cursor != before
+
+
 def test_click_freeze_holds_cursor_after_press():
     s = unsmoothed(); s.click_freeze_ms = 120
-    mouse = FakeMouse()
-    d = MouseDriver(CursorMapper((1000, 1000), s), mouse, armed=True)
-    d.update([hand(0.5, 0.5, 0)], [ev("pinch_down", 0)], 0)
+    d, mouse = driver(cursor=s)
+    step(d, 0.5, 0.5, 0, feats("index"))
+    step(d, 0.5, 0.5, 60, feats("index"))     # pinch confirmed here
     before = d.cursor
-    d.update([hand(0.52, 0.5, 33)], [], 33)       # wobble during the click
+    step(d, 0.52, 0.5, 93, feats("index"))    # wobble during the click
     assert d.cursor == before
-    d.update([hand(0.52, 0.5, 200)], [], 200)
+    step(d, 0.52, 0.5, 250, feats("index"))
     assert d.cursor != before
 
 
 def test_lost_hand_and_disarm_release_button():
-    mouse = FakeMouse()
-    d = MouseDriver(CursorMapper((1000, 1000), unsmoothed()), mouse, armed=True)
-    d.update([hand(0.5, 0.5, 0)], [ev("pinch_down", 0)], 0)
-    d.update([], [ev("pinch_up", 400)], 400)        # engine's lost-hand release
+    d, mouse = driver()
+    step(d, 0.5, 0.5, 0, feats("index")); step(d, 0.5, 0.5, 60, feats("index"))
+    d.update([], 100, {})                      # hand lost
     assert mouse.kinds() == ["press", "release"]
 
-    d.update([hand(0.5, 0.5, 500)], [ev("pinch_down", 500)], 500)
+    step(d, 0.5, 0.5, 200, feats("index")); step(d, 0.5, 0.5, 260, feats("index"))
     d.armed = False
     assert mouse.kinds() == ["press", "release", "press", "release"]
     assert not d.pressed
+
+
+# -- four-finger swipes ---------------------------------------------------------
+
+from handmouse.spaces import SpaceSwipe, SpaceSwipeSettings, is_four_fingers
+
+
+def palm_hand(x, ts, y=0.5):
+    pts = np.zeros((21, 3))
+    pts[:, 0], pts[:, 1] = x, y
+    return Hand(id=1, handedness="Left", score=1.0, image_pts=pts, world_pts=np.zeros((21, 3)),
+                timestamp_ms=ts, mirrored=True, history=deque())
+
+
+def swipe(sw, xs, t0=0, f=None, ys=None):
+    out, t = [], t0
+    for i, x in enumerate(xs):
+        out.append(sw.update(palm_hand(x, t, ys[i] if ys else 0.5), f or feats(), t))
+        t += 33
+    return out, t
+
+
+def test_four_finger_pose():
+    assert is_four_fingers(feats()) and not is_four_fingers(feats(fist=True))
+
+
+def test_swipe_left_goes_to_space_on_the_right_like_trackpad():
+    out, _ = swipe(SpaceSwipe(), [0.7, 0.6, 0.5, 0.4, 0.3])
+    assert [o for o in out if o] == [1]
+    s = SpaceSwipeSettings(invert=True)
+    out, _ = swipe(SpaceSwipe(s), [0.3, 0.4, 0.5, 0.6, 0.7])
+    assert [o for o in out if o] == [1]
+
+
+def test_return_movement_and_slow_moves_are_ignored():
+    sw = SpaceSwipe()
+    out, t = swipe(sw, [0.7, 0.6, 0.5, 0.4, 0.3])
+    back, t = swipe(sw, [0.3, 0.4, 0.5, 0.6, 0.7], t0=t)
+    assert sum(1 for o in out if o) == 1 and not any(back)
+    slow, _ = swipe(SpaceSwipe(), list(np.linspace(0.7, 0.3, 40)))   # 1.3 s: cursor movement
+    assert not any(slow)
+
+
+def test_diagonal_or_not_four_fingers_does_not_switch():
+    out, _ = swipe(SpaceSwipe(), [0.7, 0.6, 0.5, 0.4, 0.3], ys=[0.2, 0.3, 0.4, 0.5, 0.6])
+    assert not any(out)
+    out, _ = swipe(SpaceSwipe(), [0.7, 0.6, 0.5, 0.4, 0.3], f=feats("index"))
+    assert not any(out)
+
+
+def test_driver_switches_space_only_when_armed():
+    class Keys:
+        def __init__(self):
+            self.calls = []
+
+        def switch(self, d):
+            self.calls.append(d)
+
+    for armed in (False, True):
+        keys = Keys()
+        d = MouseDriver(CursorMapper((1000, 1000), unsmoothed()), FakeMouse(), armed=armed,
+                        spaces=SpaceSwipe(), space_keys=keys)
+        for i, x in enumerate([0.7, 0.6, 0.5, 0.4, 0.3]):
+            h = palm_hand(x, i * 33)
+            d.update([h], i * 33, {h.id: feats()})
+        assert keys.calls == ([1] if armed else [])
+        assert d.last_action and "Space" in d.last_action
