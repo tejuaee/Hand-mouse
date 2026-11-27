@@ -1,0 +1,4 @@
+# Shared core: edits in ../Hand-tracker apply here immediately.
+-e ../Hand-tracker
+pynput>=1.7
+pytest>=7

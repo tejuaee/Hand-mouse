@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "handmouse"
+version = "0.1.0"
+description = "Control the mouse with your hand, built on handtracker"
+requires-python = ">=3.9"
+# handtracker is the shared core in ../Hand-tracker (installed editable by requirements.txt).
+dependencies = ["handtracker", "pynput>=1.7", "numpy>=1.24"]
+
+[project.scripts]
+handmouse = "handmouse.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

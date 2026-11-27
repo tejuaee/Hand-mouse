@@ -1,0 +1,10 @@
+{
+  "name": "hand-mouse",
+  "version": "0.1.0",
+  "private": true,
+  "description": "npm shortcuts for the Python hand mouse",
+  "scripts": {
+    "dev": "bash scripts/dev.sh",
+    "test": ".venv/bin/python -m pytest"
+  }
+}
