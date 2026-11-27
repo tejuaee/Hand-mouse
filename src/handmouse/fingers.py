@@ -35,15 +35,24 @@ class PinchSettings:
     press_ms: int = 50           # must stay closed this long: a hand closing into a fist
                                  # passes through "pinch" for a frame or two
     release_ms: int = 60         # must stay open this long before it counts
-    margin: float = 0.75         # the chosen finger must be this much closer than the next one
+    margin: float = 0.85         # the chosen finger must be this much closer than the next one
+    touch: float = 0.18          # fingertip this close to the thumb = a deliberate pinch, even
+                                 # with the other fingers folded (a fist's thumb sits further off)
+    gap_ms: int = 70             # a pinch still forming survives a flicker this long
 
 
-def is_fist(feats: Optional[HandFeatures]) -> bool:
-    """Index, middle and ring all curled. A real pinch leaves the pinching finger only half bent."""
+def is_fist(feats: Optional[HandFeatures], touch: float = PinchSettings.touch) -> bool:
+    """Index, middle and ring curled, and no fingertip pressed right against the thumb.
+
+    A tight pinch with the other fingers folded can look curled too, but there the
+    fingertip touches the thumb tip; in a fist the thumb rests on the side of the fingers.
+    """
     if feats is None:
         return False
     s = feats.finger_states
-    return s["index"] == CURLED and s["middle"] == CURLED and s["ring"] == CURLED
+    if not (s["index"] == CURLED and s["middle"] == CURLED and s["ring"] == CURLED):
+        return False
+    return min(feats.pinch.get(f, float("inf")) for f in PINCH_FINGERS) >= touch
 
 
 @dataclass
@@ -54,6 +63,7 @@ class FingerPinch:
     finger: Optional[str] = None            # currently pinched finger
     _candidate: Optional[str] = None
     _candidate_since: int = 0
+    _candidate_seen: int = 0
     _open_since: Optional[int] = None
 
     def reset(self) -> Optional[str]:
@@ -77,17 +87,19 @@ class FingerPinch:
 
         cand = self._closest(feats)
         if cand is None:
-            self._candidate = None
+            if self._candidate is not None and t_ms - self._candidate_seen > self.s.gap_ms:
+                self._candidate = None
             return None, None
         if cand != self._candidate:
             self._candidate, self._candidate_since = cand, t_ms
+        self._candidate_seen = t_ms
         if t_ms - self._candidate_since >= self.s.press_ms:
             self.finger, self._candidate, self._open_since = cand, None, None
             return cand, None
         return None, None
 
     def _closest(self, feats: Optional[HandFeatures]) -> Optional[str]:
-        if feats is None or is_fist(feats):
+        if feats is None or is_fist(feats, self.s.touch):
             return None
         dists = sorted((feats.pinch.get(f, float("inf")), f) for f in PINCH_FINGERS)
         (d0, f0), (d1, _) = dists[0], dists[1]

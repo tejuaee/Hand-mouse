@@ -238,3 +238,33 @@ def test_driver_switches_space_only_when_armed():
             d.update([h], i * 33, {h.id: feats()})
         assert keys.calls == ([1] if armed else [])
         assert d.last_action and "Space" in d.last_action
+
+
+def tight_pinch():
+    """Index bent all the way to the thumb, other fingers folded: looks curled, but tips touch."""
+    f = feats(fist=True)
+    f.pinch["index"] = 0.08
+    return f
+
+
+def test_tight_pinch_with_folded_fingers_still_clicks():
+    assert not is_fist(tight_pinch())
+    d, mouse = driver()
+    for t in range(0, 200, 33):
+        step(d, 0.5, 0.5, t, tight_pinch())
+    assert mouse.kinds() == ["press"]
+
+
+def test_index_pinch_with_middle_close_by_still_clicks():
+    f = feats("index"); f.pinch["middle"] = 0.13      # middle fingertip nearly touching too
+    d, mouse = driver()
+    for t in range(0, 200, 33):
+        step(d, 0.5, 0.5, t, f)
+    assert mouse.kinds() == ["press"]
+
+
+def test_pinch_survives_a_one_frame_flicker():
+    p = FingerPinch(PinchSettings())
+    p.update(feats("index"), 0)
+    p.update(feats(), 33)                              # tracking blip
+    assert p.update(feats("index"), 66) == ("index", None)
