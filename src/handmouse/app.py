@@ -17,6 +17,7 @@ from .clap import CameraClap, ClapSwitch, MicClap
 from .background import keep_running_in_background, window_closed
 from .cursor import CursorMapper, CursorSettings, pointer_point
 from .driver import HANDS, MouseDriver, PynputMouse, make_scroller, screen_size
+from .recorder import ClipRecorder
 from .scroll import ScrollGesture, ScrollSettings
 from .spaces import QuartzSpaceKeys, SpaceSwipe, SpaceSwipeSettings
 
@@ -89,7 +90,7 @@ def run(a: argparse.Namespace) -> int:
     renderer = Renderer(cfg)
     renderer.flags.show_features = False
     print(f"[mouse] screen {sw}x{sh}. Mouse is {'ARMED' if driver.armed else 'disarmed'}: "
-          f"{'clap or ' if not a.no_clap else ''}press C to toggle, Q to quit.")
+          f"{'clap or ' if not a.no_clap else ''}press C to toggle, R to record a clip, Q to quit.")
 
     cam_clap = None if a.no_clap else CameraClap(cfg.width / cfg.height)
     mic_clap = None
@@ -101,6 +102,7 @@ def run(a: argparse.Namespace) -> int:
             print(f"[mouse] microphone unavailable ({e}); claps seen by the camera only.",
                   file=sys.stderr)
     switch = ClapSwitch()
+    rec = ClipRecorder()
 
     if keep_running_in_background():
         print("[mouse] background mode on: keeps tracking while other apps are in front.")
@@ -122,9 +124,12 @@ def run(a: argparse.Namespace) -> int:
                 how = " + ".join(n for n, f in (("seen", seen), ("heard", heard)) if f)
                 print(f"[mouse] clap ({how}): {'ARMED' if driver.armed else 'disarmed'}")
 
+            rec.write(frame, ts, result, driver)      # before the overlay is drawn on it
             for hand in result.hands:
                 renderer.draw_hand(frame, hand, result.feats[hand.id])
             _draw_overlay(frame, driver, settings, result, pipeline, sw, sh)
+            if rec.recording:
+                _draw_rec(frame, rec, ts)
             cv2.imshow(WINDOW, frame)
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
@@ -132,10 +137,22 @@ def run(a: argparse.Namespace) -> int:
             if key == ord("c"):
                 driver.armed = not driver.armed
                 print(f"[mouse] {'ARMED' if driver.armed else 'disarmed'}")
+            if key == ord("r"):
+                if rec.recording:
+                    folder = rec.stop()
+                    print(f"[rec] saved {rec.frames} frames, {rec.marks} marks -> {folder}")
+                    print(f"[rec] replay: .venv/bin/python -m handmouse.replay {folder}")
+                else:
+                    folder = rec.start(camera.resolution, 30.0, {"hand": a.hand})
+                    print(f"[rec] recording -> {folder}  (SPACE = mark a moment, R = stop)")
+            if key == ord(" ") and rec.recording:
+                rec.mark(ts)
             if window_closed(WINDOW):      # minimized / hidden / behind other apps keeps running
                 break
     finally:
         driver.close()            # never leave the button held down
+        if rec.recording:
+            print(f"[rec] saved -> {rec.stop()}")
         if mic_clap is not None:
             mic_clap.close()
         camera.release()
@@ -185,6 +202,14 @@ def _draw_overlay(frame, driver, settings, result, pipeline, sw, sh) -> None:
         cv2.putText(frame, text, org, FONT, 0.8, (0, 0, 0), 4, cv2.LINE_AA)
         cv2.putText(frame, text, org, FONT, 0.8,
                     (60, 60, 255) if i == 0 and driver.armed else (255, 255, 255), 2, cv2.LINE_AA)
+
+
+def _draw_rec(frame, rec, ts) -> None:
+    w = frame.shape[1]
+    text = f"REC {rec.elapsed_s(ts):4.1f}s   marks {rec.marks}"
+    cv2.circle(frame, (w - 250, 30), 8, (60, 60, 255), -1, cv2.LINE_AA)
+    cv2.putText(frame, text, (w - 232, 38), FONT, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
+    cv2.putText(frame, text, (w - 232, 38), FONT, 0.7, (60, 60, 255), 2, cv2.LINE_AA)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:

@@ -36,16 +36,19 @@ FINGER_ACTIONS: Dict[str, Optional[str]] = {
 
 @dataclass
 class PinchSettings:
-    press: float = 0.30          # thumb-fingertip distance (palm sizes) to close a pinch
-    release: float = 0.42        # ...and to open it again (gap = no flicker)
+    # Tuned on recordings: quick, light taps bottom out around 0.33-0.45, a relaxed
+    # hand rests at 0.6+ and an open hand at 0.8-1.2.
+    press: float = 0.45          # thumb-fingertip distance (palm sizes) to close a pinch
+    release: float = 0.55        # ...and to open it again (gap = no flicker)
     # The winner must beat the runner-up by both of these, or nothing fires yet.
     ratio: float = 0.65          # winner <= ratio x runner-up
     gap: float = 0.07            # runner-up - winner >= gap (palm sizes)
     # How long a finger must win, frame after frame, before its action fires. A hand
     # closing into a fist passes through "pinch" for a frame or two, and the index tip
-    # often brushes the thumb on the way to a middle pinch, so right click waits longer.
+    # often brushes the thumb on the way to a middle pinch; the ratio/gap test above
+    # already rejects that, and a longer wait for middle missed most quick right clicks.
     press_ms: int = 40
-    press_ms_by_finger: Dict[str, int] = field(default_factory=lambda: {"middle": 90})
+    press_ms_by_finger: Dict[str, int] = field(default_factory=dict)
     release_ms: int = 60         # must stay open this long before it counts
     gap_ms: int = 70             # a pinch still forming survives a tracking flicker this long
     smooth_ms: float = 30.0      # time constant for averaging the distances
